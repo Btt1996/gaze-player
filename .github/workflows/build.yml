@@ -1,0 +1,66 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Generate launcher icons (PNGs are binary, so they are not in git)
+        run: |
+          python3 - <<'PY'
+          import struct, zlib, os
+          def png(size, rgb):
+              def chunk(t, d):
+                  c = struct.pack('>I', len(d)) + t + d
+                  return c + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
+              raw = b''.join(b'\x00' + bytes(rgb) * size for _ in range(size))
+              return (b'\x89PNG\r\n\x1a\n'
+                      + chunk(b'IHDR', struct.pack('>IIBBBBB', size, size, 8, 2, 0, 0, 0))
+                      + chunk(b'IDAT', zlib.compress(raw))
+                      + chunk(b'IEND', b''))
+          for name, size in [('mdpi', 48), ('hdpi', 72), ('xhdpi', 96), ('xxhdpi', 144), ('xxxhdpi', 192)]:
+              d = 'android/app/src/main/res/mipmap-' + name
+              os.makedirs(d, exist_ok=True)
+              open(d + '/ic_launcher.png', 'wb').write(png(size, (32, 48, 74)))
+          PY
+
+      - name: Set up Flutter 3.50.1
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.50.1'
+          cache: true
+
+      - name: Fetch packages (also generates android/local.properties)
+        run: flutter pub get
+
+      - name: Set up Gradle 9.5.0
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.5.0'
+
+      - name: Regenerate Gradle wrapper jar (binary, not in git)
+        working-directory: android
+        run: gradle wrapper --gradle-version 9.5.0
+
+      - name: Build release APK
+        run: flutter build apk --release
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gaze-player-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
